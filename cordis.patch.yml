@@ -1,0 +1,4 @@
+# progress-eta bundle patch
+- insert:
+    - id: progress-eta
+      name: '@local/progress-eta'

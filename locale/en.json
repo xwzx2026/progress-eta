@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Progress Clock (ETA)",
+    "description": "Announces an ETA before each work step; when the ETA passes without completion it reports progress, gives a new ETA, and keeps going. Can also report at an interval you choose.",
+    "detail": "Injects an \"ETA + progress report\" protocol into the system prompt and refreshes, before every model request, the current time, the plan deadline, whether it is overdue, and whether the next periodic report is due.\n\nThree tools:\n- eta_plan: register a task and its estimated minutes before starting (optional report_every_minutes for a fixed reporting cadence)\n- eta_progress: report what is done / what remains, with a new ETA or a completion flag\n- eta_status: read-only view of the current plan and remaining time\n\nState lives in host-process memory, isolated per session, and is cleared when DSH restarts."
+  }
+}

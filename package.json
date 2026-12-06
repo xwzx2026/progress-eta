@@ -1,0 +1,36 @@
+{
+  "name": "@local/progress-eta",
+  "version": "1.6.0",
+  "private": true,
+  "description": "每次动手前先报预计耗时；到点未完成就先汇报进度、再给新的预计时间，然后继续。右下角有可拖动、带「⚙ 设置」按钮的倒计时浮层（可调位置、透明度、缩放），后台计时，不依赖工具调用返回，回合结束自动停表。",
+  "type": "module",
+  "main": "lib/index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

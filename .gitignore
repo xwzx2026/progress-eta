@@ -1,0 +1,13 @@
+# 运行期状态（浮层位置/透明度等，每个用户不同，不入库）
+.progress-eta-settings.json
+
+# 依赖与临时产物
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
