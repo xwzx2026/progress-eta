@@ -11,6 +11,7 @@
 - `systemPrompt.section` 注入静态协议：开工前用 `eta_plan` 报时、超时/到汇报点用 `eta_progress` 汇报、完成后 `done: true` 收尾。
 - `systemPrompt.context` 每步注入「进度时钟」状态：当前时间、计划标题、预计分钟、截止时刻、还剩多久或已超时多久、下次汇报倒计时。超时后会明确要求先 `eta_progress`。
 - 三个工具：`eta_plan`（title / eta_minutes / report_every_minutes / steps）、`eta_progress`（done_summary / remaining / new_eta_minutes / done / blocked）、`eta_status`（只读）。
+- `eta_delegate`：把一件能独立完成的事交给子智能体后台做，子智能体会先 `eta_plan` 报时、到点自己 `eta_progress` 汇报、完成时 `done=true`；父会话不必等它，浮层上会多一条 `⤷ 标题` 的倒计时。provider 自动从宿主已注册的进程内后端里挑（`spawn` / `fork` 等，可用 `/__progress-eta/providers` 查看）。
 - 回合结束自动停表：监听 `agent/status`，状态变 `idle` 时给进行中的计划打 `pausedAt`，浮层按暂停时刻冻结；重新开工（`running`）或调用 `eta_progress` 汇报时把暂停时长补回截止时间。
 - 会话真结束就清计划：监听 `agent/disposed` 与 `workspace/session-archived`，agent 被释放或会话被归档时把它的计划直接删掉——否则浮层会永远挂着一条「已暂停」，分不清哪个会话还活着。暂停态另有 30 分钟 TTL 兜底（`PAUSED_TTL_MS`），过期自动过期清理。
 - HTTP 路由：
@@ -71,6 +72,24 @@ eta_progress(done=true, done_summary="...")
 - `report_every_minutes`：用户说「每隔 N 分钟告诉我一次」时就填 N；0 表示只在超时时提醒。
 - 时间口径以系统注入的「当前时间」为准。
 
+### 交给子智能体
+
+手上有一件能独立完成的事、而自己还要忙别的，就把它交出去：
+
+```
+eta_delegate(task="把 docs/ 下所有链接检查一遍，坏的列成表格", title="链接体检", eta_minutes=8, report_every_minutes=3)
+```
+
+`eta_delegate` 会开一个子会话，把任务正文和一段「开工先 `eta_plan`、到点/到间隔调 `eta_progress`、完成设 `done=true`」的协议一起交给它。
+子智能体会自己报时、自己汇报进度；你**不要停下来等它**，继续做手上的事，它完成时宿主会把结果通知你。
+浮层上会多出一条 `⤷ 标题` 的倒计时。
+
+- `task` 必须自包含（子智能体看不到本会话的上下文）。
+- `cwd` 可选，默认继承当前工作目录。
+- `provider` 一般不用填：插件会自动挑宿主注册的进程内子智能体后端；
+  想看宿主到底注册了哪些，访问 `/__progress-eta/providers`。
+
+
 ## 改动后如何生效
 
 1. `node --check lib/index.js && node --check lib/overlay.iife.js && node --check client.js`
@@ -87,6 +106,7 @@ curl http://127.0.0.1:<端口>/__progress-eta/state      # 快照
 curl http://127.0.0.1:<端口>/__progress-eta/settings   # 当前设置
 curl http://127.0.0.1:<端口>/__progress-eta/graph      # 客户端半是否被 WebBootGraph 收录
 curl http://127.0.0.1:<端口>/__progress-eta/beats      # 页面里实际在跑的浮层版本
+curl http://127.0.0.1:<端口>/__progress-eta/providers  # 宿主注册了哪些子智能体后端
 ```
 
 桌面端页面需要 cookie 鉴权：直接开 `http://127.0.0.1:<端口>/` 会显示 `dsh web authentication required`，

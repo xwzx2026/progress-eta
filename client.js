@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
   factory: function (require) {
     var module = { exports: {} }
 
-  var VERSION = '1.9.0'
+  var VERSION = '2.2.0'
   var LOCK = '__progressEtaSingleton'
 
   function __beat(tag) {
@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
        * 那既会造成可见的闪烁，也会让「⚙ 设置」在重建瞬间点不中（点击落在已脱离的节点上）。
        */
       (function () {
-        var VERSION = '1.9.0'
+        var VERSION = '2.2.0'
       
         /**
          * 严格的页面级单例。核心思路：**不跟任何旧版本协商**。
@@ -54,7 +54,20 @@ window.__ModuleLoader__.load({
          */
         var LOCK = '__progressEtaSingleton'
         if (window[LOCK] === VERSION) return
-        window[LOCK] = VERSION
+        // 先把锁拿到手，再把它变成「读得到我的版本号、但谁也别想改」的属性。
+        // 这样老版本（1.8.0 起都有这行 `window[LOCK] = VERSION`）一写就抛错，
+        // 整个 IIFE 在画第一帧之前就死掉 —— 不会再出现「老版本 2 秒后又把锁抢回去」
+        // 的无限 ping-pong（那正是闪烁的根因）。
+        // configurable: false 是关键：老版本的 client.js 守护循环想 defineProperty 抢锁也会失败。
+        try {
+          Object.defineProperty(window, LOCK, {
+            configurable: false,
+            get: function () { return VERSION },
+            set: function () { throw new Error('progress-eta: singleton lock') },
+          })
+        } catch (e) {
+          window[LOCK] = VERSION
+        }
       
         // 让旧版本的协商变量彻底失效：getter/setter 都抛错。
         function poison(name) {
@@ -747,11 +760,11 @@ window.__ModuleLoader__.load({
     }
   }
 
-  try { __beat('client-1.9.0') } catch (error) {}
+  try { __beat('client-2.2.0') } catch (error) {}
   __ensure()
   // 2 秒一次兜底：只在锁丢失（被卸载/被旧版清掉）时才重跑，正常情况这里是空转。
   try { setInterval(__ensure, 2000) } catch (error) {}
-  try { __beat('mounted-1.9.0') } catch (error) {}
+  try { __beat('mounted-2.2.0') } catch (error) {}
 
     module.exports.inject = []
     module.exports.apply = function () {
