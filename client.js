@@ -10,7 +10,8 @@ window.__ModuleLoader__.load({
   factory: function (require) {
     var module = { exports: {} }
 
-  var VERSION = '1.6.0'
+  var VERSION = '1.9.0'
+  var LOCK = '__progressEtaSingleton'
 
   function __beat(tag) {
     try {
@@ -19,42 +20,6 @@ window.__ModuleLoader__.load({
         credentials: 'same-origin',
         cache: 'no-store',
       }).catch(function () {})
-    } catch (error) {
-      /* 忽略 */
-    }
-  }
-
-  function __teardown() {
-    try {
-      var nodes = document.querySelectorAll(
-        '#__progressEtaOverlay,[data-progress-eta="overlay"],[data-progress-eta="panel"],[data-progress-eta="card"]',
-      )
-      for (var i = 0; i < nodes.length; i += 1) {
-        if (nodes[i].parentNode) nodes[i].parentNode.removeChild(nodes[i])
-      }
-      window.__progressEtaOverlay = null
-      window.__progressEtaOverlayVersion = null
-    } catch (error) {
-      /* 清不掉就让新版接管 */
-    }
-  }
-
-  // 旧注入行（宿主进程启动时固化）会一直往页面塞自己的容器，
-  // 和这里的客户端半抢同一个位置，表现为多张卡片叠在一起。
-  // 每轮都做一次去重：保留 id 以 __progressEtaOverlay 结尾的最新一个，其余移除。
-  var __sweeper = null
-  function __dedupe() {
-    try {
-      var nodes = document.querySelectorAll('[data-progress-eta="overlay"]')
-      if (nodes.length <= 1) return
-      var keep = null
-      for (var i = 0; i < nodes.length; i += 1) {
-        if (nodes[i].id === '__progressEtaOverlay') keep = nodes[i]
-      }
-      if (!keep) keep = nodes[nodes.length - 1]
-      for (var j = 0; j < nodes.length; j += 1) {
-        if (nodes[j] !== keep && nodes[j].parentNode) nodes[j].parentNode.removeChild(nodes[j])
-      }
     } catch (error) {
       /* 忽略 */
     }
@@ -73,22 +38,63 @@ window.__ModuleLoader__.load({
        * 那既会造成可见的闪烁，也会让「⚙ 设置」在重建瞬间点不中（点击落在已脱离的节点上）。
        */
       (function () {
-        var VERSION = '1.6.0'
-        var seen = window.__progressEtaOverlayVersion
-        if (window.__progressEtaOverlay && seen === VERSION) return
-        // 关键：成功启动时也要登记全局句柄，否则「同版本只跑一个实例」的守卫永远不成立，
-        // 页面里 client.js、注入引导器、旧注入行会各起一个实例，互相删卡片 → 每秒闪。
-        window.__progressEtaOverlay = true
-        window.__progressEtaOverlayVersion = VERSION
-        if (window.__progressEtaTimers) {
-          for (var ti = 0; ti < window.__progressEtaTimers.length; ti += 1) {
-            try { clearInterval(window.__progressEtaTimers[ti]) } catch (e) {}
+        var VERSION = '1.9.0'
+      
+        /**
+         * 严格的页面级单例。核心思路：**不跟任何旧版本协商**。
+         *
+         * 1.4 ~ 1.7 都靠 window.__progressEtaOverlay / __progressEtaOverlayVersion /
+         * __progressEtaRetire 这几个全局变量互相「商量」谁该画。问题是不同版本的判定规则
+         * 不一样：老版本看到版本号对不上就重跑，新版本又把自己写回去 —— 两边轮流重画，
+         * 永远停不下来，表现就是满屏卡片疯狂闪烁，齿轮也点不中。
+         *
+         * 现在改成：新实例启动时，把这三个变量改成「一读就抛错」的属性。旧代码读写它们
+         * 都会抛异常，被它们自己的 try/catch 吞掉，于是它们既不画卡片，也不会觉得自己
+         * 该重启。新代码完全不读这三个变量，只用下面这个只属于自己的锁。
+         */
+        var LOCK = '__progressEtaSingleton'
+        if (window[LOCK] === VERSION) return
+        window[LOCK] = VERSION
+      
+        // 让旧版本的协商变量彻底失效：getter/setter 都抛错。
+        function poison(name) {
+          try {
+            Object.defineProperty(window, name, {
+              configurable: true,
+              get: function () { throw new Error('progress-eta: retired') },
+              set: function () { throw new Error('progress-eta: retired') },
+            })
+          } catch (e) {
+            try { window[name] = undefined } catch (e2) {}
           }
         }
-        window.__progressEtaTimers = []
-        // 旧实例（1.4.x）可能还在跑自己的 interval，清不掉，只能让它们看到标记后自毁。
-        window.__progressEtaRetire = (window.__progressEtaRetire || 0) + 1
-        var MY_GENERATION = window.__progressEtaRetire
+        poison('__progressEtaOverlay')
+        poison('__progressEtaOverlayVersion')
+        poison('__progressEtaRetire')
+      
+        // 上一代实例注册的定时器如果还活着，能清就清掉（拿不到就算了，代际号会让它自己停）。
+        try {
+          var stale = window.__progressEtaTimers
+          if (stale && typeof stale.length === 'number') {
+            for (var ti = 0; ti < stale.length; ti += 1) {
+              try { clearInterval(stale[ti]) } catch (e) {}
+            }
+          }
+        } catch (e) {}
+        var myTimers = []
+        Object.defineProperty(window, '__progressEtaTimers', {
+          configurable: true,
+          get: function () { return myTimers },
+          set: function () {},
+        })
+      
+        // 这一代实例的代际号。旧实例（1.6/1.7）读 __progressEtaRetire 会抛错直接停手；
+        // 本实例内部用它判断自己是否已经被更晚启动的实例取代。
+        var MY_GENERATION = VERSION
+        window.__progressEtaBootGeneration = VERSION
+        function staleGeneration() {
+          return window.__progressEtaBootGeneration !== MY_GENERATION
+        }
       
         var CFG = window.__PROGRESS_ETA__ || {}
         var STATE_URL = CFG.stateUrl || '/__progress-eta/state'
@@ -118,10 +124,17 @@ window.__ModuleLoader__.load({
         var card = null
         var panel = null
         var dragging = null
+        var editing = false
         var clockEl = null
         var bodyEl = null
         var idleEl = null
+        var skewMs = 0 // 服务端时钟 - 本机时钟，用于消除两边时间差
         var rows = Object.create(null) // planId -> { root, title, headline, meta, bar }
+      
+        /** 以宿主时钟为准的「现在」；没拿到快照前退回本机时间。 */
+        function nowMs() {
+          return Date.now() + skewMs
+        }
       
         function pad(n) { return (n < 10 ? '0' : '') + n }
         function clock(ms) {
@@ -179,13 +192,38 @@ window.__ModuleLoader__.load({
       
         // ---------- 设置 ----------
       
+        /**
+         * 卡片缩放后的真实占位。
+         * 关键：transform: scale() **不改变** offsetWidth/offsetHeight，只改视觉尺寸。
+         * 旧版用 offsetWidth 夹边界，放大到 160% 时右侧、下侧会各溢出约 60% 的宽度，
+         * 表现就是「卡片超出窗口、右上角的 ⚙ 被切掉、点不到也就没法进入拖动模式」。
+         * 必须用 getBoundingClientRect() 的缩放后尺寸来算。
+         */
+        function visualSize(node) {
+          var r = null
+          try { r = node.getBoundingClientRect() } catch (e) { r = null }
+          var w = (r && r.width) || node.offsetWidth || 280
+          var h = (r && r.height) || node.offsetHeight || 120
+          return { w: w, h: h }
+        }
+      
         function applyPosition(node) {
           var margin = 16
+          var vw = window.innerWidth || document.documentElement.clientWidth || 1024
+          var vh = window.innerHeight || document.documentElement.clientHeight || 768
+          var size = visualSize(node)
+          // 窗口比卡片还小时，maxX/maxY 退化成 margin，至少保证左上角还在视野里。
+          var maxX = Math.max(margin, vw - size.w - margin)
+          var maxY = Math.max(margin, vh - size.h - margin)
           if (settings.x != null && settings.y != null) {
-            var w = node.offsetWidth || 280
-            var h = node.offsetHeight || 120
-            node.style.left = clamp(settings.x, 0, Math.max(0, window.innerWidth - w)) + 'px'
-            node.style.top = clamp(settings.y, 0, Math.max(0, window.innerHeight - h)) + 'px'
+            // 夹紧后把合法值写回 settings：下次保存、重绘都以它为准，
+            // 不会因为上次在更大窗口里存下的坐标而在小窗口里又飘出去。
+            var x = clamp(Number(settings.x) || 0, margin, maxX)
+            var y = clamp(Number(settings.y) || 0, margin, maxY)
+            settings.x = x
+            settings.y = y
+            node.style.left = x + 'px'
+            node.style.top = y + 'px'
             node.style.right = 'auto'
             node.style.bottom = 'auto'
           } else {
@@ -200,6 +238,24 @@ window.__ModuleLoader__.load({
           node.style.opacity = String(clamp(settings.opacity, 0.15, 1))
           node.style.transform = 'scale(' + clamp(settings.scale, 0.6, 1.6) + ')'
           node.style.transformOrigin = settings.y != null ? 'top left' : 'bottom right'
+        }
+      
+        /**
+         * 交互模式：
+         * - 平时（editing === false）：整张卡片 pointer-events: none，鼠标直接穿透到下面的聊天界面，
+         *   只有右上角那个小齿轮仍然可点（子元素单独设 auto，父级 none 不影响子元素）。
+         * - 设置模式（editing === true）：卡片恢复可点、可拖动，调完位置点「完成」退出。
+         */
+        function applyInteractivity() {
+          if (!card) return
+          card.style.pointerEvents = editing ? 'auto' : 'none'
+          card.style.cursor = editing ? 'grab' : 'default'
+          card.style.borderColor = editing ? 'rgba(59,130,246,.85)' : 'rgba(148,163,184,.28)'
+          card.style.boxShadow = editing
+            ? '0 0 0 2px rgba(59,130,246,.45), 0 8px 24px rgba(0,0,0,.28)'
+            : '0 8px 24px rgba(0,0,0,.28)'
+          var gear = card.querySelector('[data-eta-gear]')
+          if (gear) gear.style.opacity = editing ? '1' : '0.55'
         }
       
         function loadSettings() {
@@ -239,6 +295,21 @@ window.__ModuleLoader__.load({
           panel = null
         }
       
+        /** 进入设置模式：卡片变可点/可拖，并弹出面板。 */
+        function enterEditing() {
+          editing = true
+          applyInteractivity()
+          openPanel()
+        }
+      
+        /** 退出设置模式：卡片回到鼠标穿透状态。 */
+        function exitEditing() {
+          editing = false
+          closePanel()
+          applyInteractivity()
+          if (editing !== true) saveSettings()
+        }
+      
         function slider(label, key, min, max, step, fmt) {
           var row = document.createElement('label')
           row.style.cssText = 'display:block;margin:10px 0;font-size:12px;color:#cbd5e1'
@@ -262,6 +333,8 @@ window.__ModuleLoader__.load({
             settings[key] = Number(input.value)
             val.textContent = fmt(settings[key])
             applyLook(card || ensureCard())
+            // 缩放会改变视觉尺寸，必须重新夹一次边界，否则放大后右下角会顶出窗口。
+            if (key === 'scale') applyPosition(card || ensureCard())
             saveSettings()
           })
           row.appendChild(head)
@@ -297,10 +370,17 @@ window.__ModuleLoader__.load({
             'box-shadow:0 16px 48px rgba(0,0,0,.5);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;' +
             'color:#e2e8f0;pointer-events:auto'
           if (settings.y != null) {
+            // 面板尺寸是固定的（264 + 左右 padding 32 ≈ 300 宽，内容约 340 高）。
+            // 旧版夹在 innerWidth-280 / innerHeight-380，1280×800 以下的窗口里会露出屏幕外，
+            // 用户就找不到「完成」按钮、以为设置点不开。
+            var panelW = 300
+            var panelH = 360
+            var vw = window.innerWidth || document.documentElement.clientWidth || 1024
+            var vh = window.innerHeight || document.documentElement.clientHeight || 768
             panel.style.right = 'auto'
-            panel.style.left = clamp(settings.x + 20, 8, Math.max(8, window.innerWidth - 280)) + 'px'
-            panel.style.top = clamp(settings.y, 8, Math.max(8, window.innerHeight - 380)) + 'px'
             panel.style.bottom = 'auto'
+            panel.style.left = clamp(settings.x + 20, 8, Math.max(8, vw - panelW - 8)) + 'px'
+            panel.style.top = clamp(settings.y, 8, Math.max(8, vh - panelH - 8)) + 'px'
           }
       
           var title = document.createElement('div')
@@ -308,7 +388,7 @@ window.__ModuleLoader__.load({
           title.textContent = '进度时钟设置'
           var sub = document.createElement('div')
           sub.style.cssText = 'font-size:11px;color:rgba(148,163,184,.75);margin-bottom:6px'
-          sub.textContent = '拖动卡片本身也能移动位置'
+          sub.textContent = '现在卡片可拖动，把位置摆好后点「完成」'
           panel.appendChild(title)
           panel.appendChild(sub)
       
@@ -322,14 +402,14 @@ window.__ModuleLoader__.load({
             settings.y = null
             applyPosition(card || ensureCard())
             saveSettings()
-            closePanel()
           }))
           posRow.appendChild(button('收起 5 分钟', function () {
             try {
               window.sessionStorage.setItem(HIDE_KEY, String(Date.now() + HIDE_MAX_MS))
             } catch (e) {}
-            paint()
+            editing = false
             closePanel()
+            paint()
           }))
           panel.appendChild(posRow)
       
@@ -352,7 +432,7 @@ window.__ModuleLoader__.load({
       
           var foot = document.createElement('div')
           foot.style.cssText = 'display:flex;gap:6px'
-          foot.appendChild(button('关闭', closePanel, true))
+          foot.appendChild(button('完成', exitEditing, true))
           panel.appendChild(foot)
       
           ;(document.body || document.documentElement).appendChild(panel)
@@ -365,12 +445,12 @@ window.__ModuleLoader__.load({
           card = document.createElement('div')
           card.setAttribute('data-progress-eta', 'card')
           card.style.cssText =
-            'position:fixed;z-index:2147483000;pointer-events:auto;cursor:grab;' +
+            'position:fixed;z-index:2147483000;pointer-events:none;cursor:default;' +
             'min-width:200px;max-width:296px;padding:10px 12px;border-radius:12px;' +
             'background:rgba(15,23,42,.92);border:1px solid rgba(148,163,184,.28);' +
             'box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(8px);' +
             'font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;color:#e2e8f0;' +
-            'user-select:none;-webkit-user-select:none'
+            'user-select:none;-webkit-user-select:none;transition:border-color .15s,box-shadow .15s'
       
           var header = document.createElement('div')
           header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px'
@@ -387,16 +467,17 @@ window.__ModuleLoader__.load({
       
           var gear = document.createElement('span')
           gear.setAttribute('data-eta-gear', '1')
-          gear.title = '位置 / 透明度 / 缩放'
-          gear.textContent = '⚙ 设置'
+          gear.title = '调整位置 / 透明度 / 缩放'
+          gear.textContent = '⚙'
           gear.style.cssText =
-            'cursor:pointer;font-size:11px;line-height:1;color:#cbd5e1;background:rgba(148,163,184,.16);' +
-            'border:1px solid rgba(148,163,184,.4);border-radius:6px;padding:2px 6px;pointer-events:auto;white-space:nowrap'
+            'pointer-events:auto;cursor:pointer;font-size:12px;line-height:1;color:#cbd5e1;' +
+            'background:rgba(148,163,184,.16);border:1px solid rgba(148,163,184,.4);' +
+            'border-radius:6px;padding:1px 5px;white-space:nowrap;transition:opacity .15s'
           gear.addEventListener('pointerdown', function (ev) { ev.stopPropagation() })
           gear.addEventListener('click', function (ev) {
             ev.stopPropagation()
             ev.preventDefault()
-            openPanel()
+            enterEditing()
           })
       
           right.appendChild(clockEl)
@@ -414,6 +495,7 @@ window.__ModuleLoader__.load({
           bodyEl.appendChild(idleEl)
       
           card.addEventListener('pointerdown', function (ev) {
+            if (!editing) return
             if (ev.button !== 0) return
             if (ev.target && ev.target.closest && ev.target.closest('[data-eta-gear]')) return
             var rect = card.getBoundingClientRect()
@@ -422,9 +504,16 @@ window.__ModuleLoader__.load({
             try { card.setPointerCapture(ev.pointerId) } catch (e) {}
           })
           card.addEventListener('pointermove', function (ev) {
-            if (!dragging) return
-            settings.x = ev.clientX - dragging.dx
-            settings.y = ev.clientY - dragging.dy
+            if (!editing || !dragging) return
+            // 拖动时就夹紧：卡片不能被拖出窗口，否则 ⚙ 跑到屏幕外就再也点不到了。
+            var margin = 16
+            var size = visualSize(card)
+            var vw = window.innerWidth || document.documentElement.clientWidth || 1024
+            var vh = window.innerHeight || document.documentElement.clientHeight || 768
+            var maxX = Math.max(margin, vw - size.w - margin)
+            var maxY = Math.max(margin, vh - size.h - margin)
+            settings.x = clamp(ev.clientX - dragging.dx, margin, maxX)
+            settings.y = clamp(ev.clientY - dragging.dy, margin, maxY)
             applyPosition(card)
             if (panel) closePanel()
           })
@@ -439,6 +528,7 @@ window.__ModuleLoader__.load({
           ;(document.body || document.documentElement).appendChild(card)
           applyLook(card)
           applyPosition(card)
+          applyInteractivity()
           return card
         }
       
@@ -496,7 +586,7 @@ window.__ModuleLoader__.load({
             }
             var headline
             if (paused) {
-              headline = overdue ? '⏸ 已暂停 · 已超时 ' + dur(left) : '⏸ 已暂停 · 还剩 ' + dur(left)
+              headline = '⏸ 等待你 · 还剩 ' + dur(left)
             } else {
               headline = (overdue ? '⚠️ 已超时 ' : '⏳ 还剩 ') + dur(left)
             }
@@ -505,7 +595,7 @@ window.__ModuleLoader__.load({
             r.headline.textContent = headline
             r.headline.style.color = tone
             r.meta.textContent =
-              (paused ? '回合已结束 · ' : '') +
+              (paused ? '计时已暂停 · ' : '') +
               '截止 ' + clock(p.deadline_at) + ' · 预计 ' + p.eta_minutes + ' 分钟 · 已汇报 ' + (p.reports || 0) + ' 次' + nextReport
             r.meta.style.color = dueReport ? '#fbbf24' : 'rgba(148,163,184,.8)'
             r.bar.style.width = pct.toFixed(1) + '%'
@@ -522,7 +612,7 @@ window.__ModuleLoader__.load({
         }
       
         function paint() {
-          if (MY_GENERATION !== window.__progressEtaRetire) return
+          if (staleGeneration()) return
           if (window.__progressEtaDisabledByHost) return
           var node = ensureCard()
           enforceSingle()
@@ -536,7 +626,7 @@ window.__ModuleLoader__.load({
             return
           }
           node.style.display = 'block'
-          var now = Date.now()
+          var now = nowMs()
           clockEl.textContent = clock(now)
           syncRows(live, now)
         }
@@ -547,25 +637,23 @@ window.__ModuleLoader__.load({
         function selfDestruct() {
           try {
             window.__progressEtaDisabledByHost = true
-            if (window.__progressEtaTimers) {
-              for (var i = 0; i < window.__progressEtaTimers.length; i += 1) {
-                try { clearInterval(window.__progressEtaTimers[i]) } catch (e) {}
-              }
-              window.__progressEtaTimers = []
+            for (var i = 0; i < myTimers.length; i += 1) {
+              try { clearInterval(myTimers[i]) } catch (e) {}
             }
+            myTimers.length = 0
             var nodes = document.querySelectorAll(
               '#__progressEtaOverlay,[data-progress-eta="overlay"],[data-progress-eta="panel"],[data-progress-eta="card"]',
             )
             for (var j = 0; j < nodes.length; j += 1) {
               if (nodes[j].parentNode) nodes[j].parentNode.removeChild(nodes[j])
             }
-            window.__progressEtaOverlay = true
-            window.__progressEtaOverlayVersion = VERSION
+            // 释放单例锁，插件重新启用后 __ensure 才能把浮层拉起来。
+            try { delete window[LOCK] } catch (e) {}
           } catch (e) {}
         }
       
         function load() {
-          if (MY_GENERATION !== window.__progressEtaRetire) return
+          if (staleGeneration()) return
           if (window.__progressEtaDisabledByHost) return
           try {
             try {
@@ -585,6 +673,12 @@ window.__ModuleLoader__.load({
               .then(function (json) {
                 if (json) {
                   state = json
+                  // 用宿主的 now 校正本机时钟偏差：两边差几百毫秒也会让倒计时跳字，
+                  // 差到分钟级就会显示成「还剩 24 小时」那种离谱数字。
+                  if (typeof json.now === 'number' && isFinite(json.now)) {
+                    var measured = json.now - Date.now()
+                    skewMs = Math.abs(measured) > 2000 ? measured : 0
+                  }
                   paint()
                 }
               })
@@ -596,13 +690,19 @@ window.__ModuleLoader__.load({
         }
       
         function boot() {
+          // 双保险：就算启动瞬间被更晚的实例顶掉，也不要建卡片。
+          if (staleGeneration()) return
           ensureHost()
           buildCard()
           loadSettings()
           load()
-          window.__progressEtaTimers.push(setInterval(load, POLL_MS))
-          window.__progressEtaTimers.push(setInterval(paint, 250))
-          window.addEventListener('resize', function () { paint() })
+          myTimers.push(setInterval(load, POLL_MS))
+          myTimers.push(setInterval(paint, 250))
+          window.addEventListener('resize', function () {
+            // 窗口变小后原来的坐标可能越界，重算一次再画。
+            applyPosition(card || ensureCard())
+            paint()
+          })
           document.addEventListener('visibilitychange', function () {
             if (!document.hidden) {
               load()
@@ -623,39 +723,35 @@ window.__ModuleLoader__.load({
     }
   }
 
-  // 只在版本对不上时才重跑；版本一致就什么都不做。
-  // 旧实现每 400ms 无条件 __teardown() + 重跑，等于把卡片和定时器反复重建，
-  // 表现就是一屏弹窗疯狂闪烁。
+  // 只有「锁不是我」时才重跑；锁是我说明浮层已经活着，什么都不做。
+  // 注意：这里**不能**读写 __progressEtaOverlay / __progressEtaOverlayVersion /
+  // __progressEtaRetire —— 1.8.0 起它们被故意做成一读就抛错，用来让 1.4~1.7 的旧实例闭嘴。
   function __ensure() {
     try {
-      // 宿主停用插件后浮层会自己拆掉并留下这个标记；重新启用后要能自己回来。
+      // 宿主停用插件后浮层会自己拆掉并释放锁；重新启用后要能自己回来。
       if (window.__progressEtaDisabledByHost) {
         fetch('/__progress-eta/state', { credentials: 'same-origin', cache: 'no-store' })
           .then(function (r) {
             if (!r || !r.ok) return null
             window.__progressEtaDisabledByHost = false
-            window.__progressEtaOverlay = null
-            window.__progressEtaOverlayVersion = null
             __runOverlay()
             return null
           })
           .catch(function () {})
         return
       }
-      if (window.__progressEtaOverlayVersion === VERSION) return
+      if (window[LOCK] === VERSION) return
       __runOverlay()
     } catch (error) {
       /* 忽略 */
     }
   }
 
-  try { __beat('client-1.6.0') } catch (error) {}
+  try { __beat('client-1.9.0') } catch (error) {}
   __ensure()
-  // 600ms 一次：页面里可能还残留宿主启动时固化的旧注入行（1.4.x），它们各跑一份
-  // 旧浮层。旧版本每 2 秒会把自己的版本号写回去，所以这里要更快地把版本抢回来，
-  // 抢回来后再由 overlay 内部的代际号让旧实例停止绘制。
-  try { setInterval(__ensure, 600) } catch (error) {}
-  try { __beat('mounted-1.6.0') } catch (error) {}
+  // 2 秒一次兜底：只在锁丢失（被卸载/被旧版清掉）时才重跑，正常情况这里是空转。
+  try { setInterval(__ensure, 2000) } catch (error) {}
+  try { __beat('mounted-1.9.0') } catch (error) {}
 
     module.exports.inject = []
     module.exports.apply = function () {
