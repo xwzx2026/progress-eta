@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
   factory: function (require) {
     var module = { exports: {} }
 
-  var VERSION = '2.6.0'
+  var VERSION = '2.6.1'
   var LOCK = '__progressEtaSingleton'
 
   function __beat(tag) {
@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
        * 那既会造成可见的闪烁，也会让「⚙ 设置」在重建瞬间点不中（点击落在已脱离的节点上）。
        */
       (function () {
-        var VERSION = '2.6.0'
+        var VERSION = '2.6.1'
       
         /**
          * 严格的页面级单例。核心思路：**不跟任何旧版本协商**。
@@ -1179,11 +1179,11 @@ window.__ModuleLoader__.load({
     }
   }
 
-  try { __beat('client-2.6.0') } catch (error) {}
+  try { __beat('client-2.6.1') } catch (error) {}
   __ensure()
   // 2 秒一次兜底：只在锁丢失（被卸载/被旧版清掉）时才重跑，正常情况这里是空转。
   try { setInterval(__ensure, 2000) } catch (error) {}
-  try { __beat('mounted-2.6.0') } catch (error) {}
+  try { __beat('mounted-2.6.1') } catch (error) {}
 
     module.exports.inject = []
     module.exports.apply = function () {

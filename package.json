@@ -1,6 +1,6 @@
 {
   "name": "@local/progress-eta",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "private": true,
   "description": "每次动手前先报「预计要多久」，到点没做完就先汇报进度、再给新的预计时间，然后继续；也支持用户指定「每隔多久汇报一次」。附带可见的浮层倒计时、后台计时与子智能体委托（eta_delegate）。",
   "type": "module",
