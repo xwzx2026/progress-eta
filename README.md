@@ -4,6 +4,11 @@
 同时提供一个**界面上能看见**的倒计时浮层：后台自助计时，不依赖任何工具调用返回；
 可以拖动位置，也可以调透明度、缩放、隐藏。
 
+浮层上还有两个按钮：**「移动位置」**（点它才进入拖动模式，平时鼠标穿透不挡你点东西）和
+**「📣 汇报」**（立刻让子智能体把当前进度写进主会话，并显示这次汇报到底成功还是失败）。
+设置面板里可以选**自动汇报**间隔（1 / 3 / 5 / 10 / 30 分钟，或关闭）：开启后只要有任务在进行，
+就每隔这么久由「进度播报员」子智能体写一条播报进主会话，**不会打断主智能体**。
+
 ## 它做了什么
 
 **Host 半（`lib/index.js`，零外部依赖）**
@@ -16,11 +21,16 @@
 - 会话真结束就清计划：监听 `agent/disposed` 与 `workspace/session-archived`，agent 被释放或会话被归档时把它的计划直接删掉——否则浮层会永远挂着一条「已暂停」，分不清哪个会话还活着。暂停态另有 30 分钟 TTL 兜底（`PAUSED_TTL_MS`），过期自动过期清理。
 - HTTP 路由：
   - `GET /__progress-eta/state` —— 前端每 3 秒拉的快照（含 `paused` / `paused_at`）
-  - `GET/POST /__progress-eta/settings` —— 浮层设置读写（落盘，重启后仍在）
+  - `GET/POST /__progress-eta/settings` —— 浮层设置读写（落盘，重启后仍在；含 `autoReportMinutes`）
   - `GET /__progress-eta/overlay.js` —— 浮层脚本本体（`lib/overlay.iife.js`，每次请求都从磁盘读）
   - `GET /__progress-eta/beat?v=<版本>` / `GET /__progress-eta/beats` —— 心跳：确认用户真实页面里跑的浮层版本
+  - `POST /__progress-eta/report` —— 立刻派一个「进度播报员」子智能体，返回 `jobId`（立即返回，不等子智能体开跑）
+  - `GET /__progress-eta/report-status?id=<jobId>` —— 查这次汇报的真实结果（`pending` / `ok` / `error` / `timeout`）
+  - `GET /__progress-eta/subagents` —— 子智能体能力自检（运行时 provider + 工具是否开启 + 能否自动开启）
+  - `POST /__progress-eta/subagents-enable` —— 按用户同意，自动打开主智能体的子智能体工具行
   - `GET /__progress-eta/inject` —— 诊断：注入行统计
   - `GET /__progress-eta/graph` —— 诊断：客户端半是否被 WebBootGraph 收录
+  - `GET /__progress-eta/providers` —— 宿主注册了哪些子智能体 provider
   - `GET /__progress-eta/about` —— 元信息（名字、版本、描述）
 - 通过 `webserver/index-inject` 推两行注入：`global __PROGRESS_ETA__`（含 state/settings/beat 地址与版本）与一段**稳定的引导器 script**。
   引导器只做一件事：`document.createElement('script')` 加载 `/__progress-eta/overlay.js?v=<版本>&t=<时间戳>`。
@@ -41,13 +51,15 @@
 - 等待你拍板（`blocked`）时同样冻结计时，不再显示一个假的「还剩 23 小时」。
 - 没有进行中的计划时显示「空闲 · 当前没有进行中的计划」（可在设置里关掉）。
 - **平时鼠标穿透**：卡片默认 `pointer-events: none`，鼠标直接落到下面的聊天界面，不会挡住你点东西。只有右上角的 `⚙` 小按钮可点。
-- **点 `⚙` 进入设置模式**：卡片变成可拖动（描边变蓝作提示），同时弹出设置面板——
+- **点 `⚙` 打开设置面板**：这时卡片**仍然穿透**，不会一碰就误拖动——面板里有：
   - 透明度滑杆 15%–100%
   - 缩放滑杆 60%–160%
+  - **移动位置**：点它进入移动模式（面板收起、卡片描边变蓝、底部出现「移动中：拖动卡片摆好后，再点右上角 ⚙ 回去点「完成」」提示），此时才可以用鼠标拖动卡片；拖到哪都不会拖出窗口（每帧夹紧，缩放/窗口变化也重新夹）
   - 重置位置（回到右下角）
   - 收起 5 分钟（只影响当前页面，放在 `sessionStorage` 里，刷新页面就恢复，5 分钟后也会自动回来）
   - 复选框「没有进行中的计划时也显示」
-  - **点「完成」退出设置模式**，卡片回到鼠标穿透状态，位置随之保存
+  - **移动完再点一次 `⚙` 回到面板，最后点「完成」**，卡片恢复鼠标穿透状态，位置随即保存
+- 边界：位置用 `window.visualViewport`（不可用时退回 `innerWidth/innerHeight`）计算，缩放、窗口尺寸变化、多显示器下都夹在窗口内，不会出现「拖动条跑到屏幕外再也点不到」。
 - 设置保存在 `.progress-eta-settings.json`：优先 `DSH_HOME`、其次 `DSH_PROFILE_DIR`、再次 `~/.dsh/`，都不可写时落在包目录。
 
 ## 安装

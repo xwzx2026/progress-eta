@@ -22,6 +22,7 @@ const version = /var VERSION = '([^']+)'/.exec(overlay)?.[1] ?? '0.0.0'
 
 const helpers = `
   var VERSION = '${version}'
+  var LOCK = '__progressEtaSingleton'
 
   function __beat(tag) {
     try {
@@ -30,42 +31,6 @@ const helpers = `
         credentials: 'same-origin',
         cache: 'no-store',
       }).catch(function () {})
-    } catch (error) {
-      /* 忽略 */
-    }
-  }
-
-  function __teardown() {
-    try {
-      var nodes = document.querySelectorAll(
-        '#__progressEtaOverlay,[data-progress-eta="overlay"],[data-progress-eta="panel"],[data-progress-eta="card"]',
-      )
-      for (var i = 0; i < nodes.length; i += 1) {
-        if (nodes[i].parentNode) nodes[i].parentNode.removeChild(nodes[i])
-      }
-      window.__progressEtaOverlay = null
-      window.__progressEtaOverlayVersion = null
-    } catch (error) {
-      /* 清不掉就让新版接管 */
-    }
-  }
-
-  // 旧注入行（宿主进程启动时固化）会一直往页面塞自己的容器，
-  // 和这里的客户端半抢同一个位置，表现为多张卡片叠在一起。
-  // 每轮都做一次去重：保留 id 以 __progressEtaOverlay 结尾的最新一个，其余移除。
-  var __sweeper = null
-  function __dedupe() {
-    try {
-      var nodes = document.querySelectorAll('[data-progress-eta="overlay"]')
-      if (nodes.length <= 1) return
-      var keep = null
-      for (var i = 0; i < nodes.length; i += 1) {
-        if (nodes[i].id === '__progressEtaOverlay') keep = nodes[i]
-      }
-      if (!keep) keep = nodes[nodes.length - 1]
-      for (var j = 0; j < nodes.length; j += 1) {
-        if (nodes[j] !== keep && nodes[j].parentNode) nodes[j].parentNode.removeChild(nodes[j])
-      }
     } catch (error) {
       /* 忽略 */
     }
@@ -82,26 +47,43 @@ ${overlay
     }
   }
 
-  // 只在版本对不上时才重跑；版本一致就什么都不做。
-  // 旧实现每 400ms 无条件 __teardown() + 重跑，等于把卡片和定时器反复重建，
-  // 表现就是一屏弹窗疯狂闪烁。
+  function __cmpVersion(a, b) {
+    var pa = String(a || '0').split('.')
+    var pb = String(b || '0').split('.')
+    for (var i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+      var na = parseInt(pa[i], 10) || 0
+      var nb = parseInt(pb[i], 10) || 0
+      if (na !== nb) return na - nb
+    }
+    return 0
+  }
+
+  // 只有「锁不是我」时才重跑；锁是我说明浮层已经活着，什么都不做。
+  // 注意：这里**不能**读写 __progressEtaOverlay / __progressEtaOverlayVersion /
+  // __progressEtaRetire —— 1.8.0 起它们被故意做成一读就抛错，用来让 1.4~1.7 的旧实例闭嘴。
   function __ensure() {
     try {
-      // 宿主停用插件后浮层会自己拆掉并留下这个标记；重新启用后要能自己回来。
+      // 宿主停用插件后浮层会自己拆掉并释放锁；重新启用后要能自己回来。
       if (window.__progressEtaDisabledByHost) {
         fetch('/__progress-eta/state', { credentials: 'same-origin', cache: 'no-store' })
           .then(function (r) {
             if (!r || !r.ok) return null
             window.__progressEtaDisabledByHost = false
-            window.__progressEtaOverlay = null
-            window.__progressEtaOverlayVersion = null
             __runOverlay()
             return null
           })
           .catch(function () {})
         return
       }
-      if (window.__progressEtaOverlayVersion === VERSION) return
+      var locked = ''
+      try { locked = String(window[LOCK] || '') } catch (error) { locked = '' }
+      if (locked === VERSION) return
+      // 关键：页面里可能钉着一个「锁比我们旧」的实例（2.2.0 用 configurable:false 占了锁，
+      // 之后谁也改不了）。这种情况下光重跑没有用 —— 新脚本会在锁检查处直接 return。
+      // 置位 __progressEtaForceUpgrade，让 overlay 跳过锁检查、先摘掉旧卡片再接管。
+      if (locked && __cmpVersion(locked, VERSION) < 0) {
+        try { window.__progressEtaForceUpgrade = true } catch (error) {}
+      }
       __runOverlay()
     } catch (error) {
       /* 忽略 */
@@ -110,10 +92,8 @@ ${overlay
 
   try { __beat('client-${version}') } catch (error) {}
   __ensure()
-  // 600ms 一次：页面里可能还残留宿主启动时固化的旧注入行（1.4.x），它们各跑一份
-  // 旧浮层。旧版本每 2 秒会把自己的版本号写回去，所以这里要更快地把版本抢回来，
-  // 抢回来后再由 overlay 内部的代际号让旧实例停止绘制。
-  try { setInterval(__ensure, 600) } catch (error) {}
+  // 2 秒一次兜底：只在锁丢失（被卸载/被旧版清掉）时才重跑，正常情况这里是空转。
+  try { setInterval(__ensure, 2000) } catch (error) {}
   try { __beat('mounted-${version}') } catch (error) {}
 `
 
