@@ -73,12 +73,30 @@
 
 ## 安装
 
+**方式一：插件市场**（推荐）——在 DSH 的「插件市场」里搜 `progress-eta`，点安装，重开页面即可。
+
+**方式二：从本目录安装**
+
 ```powershell
 # 在会话里让 agent 调用：
 plugin_manager install_bundle target=<这个目录的绝对路径>
 ```
 
 装完 `plugin_manager list_bundles` 里应出现 `@local/progress-eta`，`list_plugins` 里出现 `include:progress-eta` + `fiberPhase: active`。
+
+### 装完第一次用：子智能体自检
+
+自动汇报和 `eta_delegate` 需要一个在跑的「子智能体运行时」。DSH 里默认就有
+（`include:subagent-spawn-in-process`、`include:subagent-fork-in-process` 两行），所以通常不用管。
+
+如果你还想让**主智能体自己**能开子智能体（`subagent` / `subagent_fork` 工具），需要额外三行
+`include:tool-subagent*`。插件会自动检测：
+
+- 面板里显示 `✓ 已开启` → 什么都不用做；
+- 显示 `○ 工具未开` → 面板里会出现「帮我打开子智能体工具」按钮，点一下即可
+  （插件调用宿主 `pluginManager` 把三行打开，刷新页面或新开会话后生效）；
+- 显示 `✗ 运行时不可用` → 说明宿主里连 `subagent-spawn-in-process` 都没有，自动汇报发不出来，
+  需要先在 `plugin_manager list_bundles` 里把 `@deepseek-ai/dsh-base` 重新启用。
 
 ## 使用
 
